@@ -1,5 +1,7 @@
-Setup Cluster Kubernetes v1.30 Bare-Metal configurazione
-Mi sono segnato tutta la procedura che ho seguito per tirar su un cluster da zero di  K8s v1.30 su hardware dedicato. È una configurazione a due nodi (1 Control Plane + 1 Worker) pensata per avere un ambiente completo e pronto all'uso: runtime containerd, rete con Calico, pacchetti via Helm, Ingress NGINX, e tutta la parte di osservabilità con Prometheus, Grafana e Loki.
+Setup Cluster Kubernetes v1.30 Bare-Metal 
+
+
+configurazione di un  cluster da zero di K8s v1.30 su hardware dedicato. È una configurazione a due nodi (1 Control Plane + 1 Worker) pensata per avere un ambiente completo e pronto all'uso: runtime containerd, rete con Calico, pacchetti via Helm, Ingress NGINX, e tutta la parte di osservabilità con Prometheus, Grafana e Loki.
 
 Nodi della rete
 Master (alessandro): 192.168.1.43
