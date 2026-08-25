@@ -1,203 +1,133 @@
-Installazione di un Cluster Kubernetes v1.30 su Bare Metal
-Questa è la procedura completa che ho seguito per mettere in piedi un cluster Kubernetes composto da due nodi: un Control Plane e un Worker. L’obiettivo era avere un ambiente pulito, con containerd come runtime, Calico come CNI, Helm, Ingress NGINX e lo stack Prometheus/Grafana per il monitoraggio, oltre a Loki per la gestione dei log.
+Setup Cluster Kubernetes v1.30 Bare-Metal configurazione
+Mi sono segnato tutta la procedura che ho seguito per tirar su un cluster da zero di  K8s v1.30 su hardware dedicato. È una configurazione a due nodi (1 Control Plane + 1 Worker) pensata per avere un ambiente completo e pronto all'uso: runtime containerd, rete con Calico, pacchetti via Helm, Ingress NGINX, e tutta la parte di osservabilità con Prometheus, Grafana e Loki.
 
-Architettura del cluster
-Master (Control Plane)  
-IP: 192.168.1.43
-Hostname: alessandro
+Nodi della rete
+Master (alessandro): 192.168.1.43
 
-Worker  
-IP: 192.168.1.44
-Hostname: marilena
+Worker (marilena): 192.168.1.44
 
-Versione Kubernetes: v1.30
+1. Preparazione Linux (da fare su ENTRAMBI i nodi)
+Come prima cosa bisogna sistemare il sistema operativo. Kubernetes non va d'accordo con lo swap attivato e servono dei moduli specifici nel kernel per il bridging della rete.
 
-1. Preparazione dei nodi
-Prima di tutto ho sistemato entrambi i server (master e worker) disattivando lo swap e abilitando i moduli necessari al networking dei container.
+Lancia questi comandi sia su alessandro che su marilena:
 
-Swap off e configurazione kernel
-Su entrambi i nodi:
-
-bash
-
+# Spegniamo lo swap subito e lo disabilitiamo al boot
 sudo swapoff -a
-
 sudo sed -i '/ swap / s/^/#/' /etc/fstab
-
 sudo sed -i '/swap.img/ s/^/#/' /etc/fstab
 
-Poi ho abilitato i moduli richiesti da Kubernetes:
-
-bash
-
+# Carichiamo i moduli kernel che servono a K8s
 sudo tee /etc/modules-load.d/k8s.conf <<EOF
 overlay
 br_netfilter
 EOF
 
-E ho applicato i parametri sysctl:
+sudo modprobe overlay
+sudo modprobe br_netfilter
 
-bash
+# Settiamo i parametri sysctl per il traffico di rete tra i container
 sudo tee /etc/sysctl.d/k8s.conf <<EOF
-net.bridge.bridge-nf-call-ip6tables=1
-net.bridge.bridge-nf-call-iptables=1
-net.ipv4.ip_forward=1
+net.bridge.bridge-nf-call-ip6tables = 1
+net.bridge.bridge-nf-call-iptables = 1
+net.ipv4.ip_forward = 1
 EOF
 
+# Applichiamo subito senza riavviare
 sudo sysctl --system
-2. Installazione di containerd Su entrambi i nodi:
 
-bash
+2. Runtime Container: containerd (su ENTRAMBI i nodi)
+Come runtime uso containerd. Qui c'è un passaggio chiave: bisogna dire a containerd di usare systemd per i cgroups, altrimenti kubelet inizia a dare errori.
 
+# Installazione pacchetto
 sudo apt-get update
-
 sudo apt-get install -y containerd
 
+# Generiamo la configurazione di default
 sudo mkdir -p /etc/containerd
-
 containerd config default | sudo tee /etc/containerd/config.toml
 
-Ho modificato la configurazione per usare systemd come gestore dei cgroups:
-
-bash
+# Modifichiamo al volo il SystemdCgroup in true
 sudo sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml
 
-E poi ho riavviato il servizio:
-
-bash
-
+# Riavvio per applicare
 sudo systemctl restart containerd
-
 sudo systemctl enable containerd
 
-3. Installazione di kubeadm, kubelet e kubectl , Sempre su entrambi i nodi:
-
-bash
+3. Pacchetti K8s: kubelet, kubeadm, kubectl (su ENTRAMBI i nodi)
+Ora aggiungo il repository ufficiale della v1.30 (uso il nuovo endpoint pkgs.k8s.io visto che i vecchi repo Google sono deprecati).
 
 sudo apt-get update
-
 sudo apt-get install -y apt-transport-https ca-certificates curl gpg
 
-Ho aggiunto il repository ufficiale di Kubernetes (v1.30):
-
-bash
+# Aggiunta chiave e repo
 sudo mkdir -p /etc/apt/keyrings
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.30/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 
-curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.30/deb/Release.key \
-  | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.30/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
 
-
-echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.30/deb/ /' \
-  | sudo tee /etc/apt/sources.list.d/kubernetes.list
-
-Installazione dei pacchetti:
-
-bash
-
+# Installazione e Blocco versione (così apt upgrade non sfascia il cluster)
 sudo apt-get update
-
 sudo apt-get install -y kubelet kubeadm kubectl
-
 sudo apt-mark hold kubelet kubeadm kubectl
 
-4. Inizializzazione del cluster
+4. Inizializzazione del Cluster
+Impostazione Hostname
+Master: sudo hostnamectl set-hostname alessandro
 
-Hostname
+Worker: sudo hostnamectl set-hostname marilena
 
-Master:
-
-bash
-
-sudo hostnamectl set-hostname alessandro
-
-Worker:
-
-bash
-
-sudo hostnamectl set-hostname marilena
-
-Init del Control Plane
-
-Solo sul master:
-
-bash
+Init del Control Plane (SOLO su alessandro)
+Uso il CIDR 192.168.0.0/16 perché è il range predefinito richiesto dal manifesto di Calico.
 
 sudo sysctl -w net.ipv4.ip_forward=1
-
 sudo kubeadm init --pod-network-cidr=192.168.0.0/16 --apiserver-advertise-address=192.168.1.43
 
-Dopo l’inizializzazione ho configurato kubectl:
-
-bash
+Finita la procedura, mi salvo la config di kubectl per l'utente locale:
 
 mkdir -p $HOME/.kube
-
 sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
-
 sudo chown $(id -u):$(id -g) $HOME/.kube/config
 
-Installazione di Calico
+Rete Pod (Calico). Senza CNI i nodi restano bloccati su NotReady. Applico subito Calico dal master:
 
-Sul master:
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/m
 
-bash
-
-kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
-
-Join del Worker
-
-Sul nodo marilena:
-
-bash
+Unione del Worker (SOLO su marilena)
+Sulla macchina worker eseguo il comando di join prendendo token ed hash stampati a fine kubeadm init:
 
 sudo sysctl -w net.ipv4.ip_forward=1
+sudo kubeadm join 192.168.1.43:6443 --token <IL_TUO_TOKEN> \
+  --discovery-token-ca-cert-hash sha256:<IL_TUO_HASH>
 
-sudo kubeadm join 192.168.1.43:6443 --token <TOKEN> \
-  --discovery-token-ca-cert-hash sha256:<HASH>
+  Tornando sul master verifico con kubectl get nodes che entrambi i nodi siano nello stato Ready.
 
-Verifica:
-
-bash
-
-kubectl get nodes
-
-5. Test del cluster, sul master:
-
-bash
+5. Test rapido del deployment
+Per testare che la rete e la NodePort funzionino correttamente, creo una risorsa Nginx al volo:
 
 kubectl create deployment nginx --image=nginx
-
 kubectl expose deployment nginx --type=NodePort --port=80
 
+# Controllo lo stato del pod e l'IP del nodo dove gira
 kubectl get pods -o wide
 
+# Verifico la porta casuale assegnata (es. 31234)
 kubectl get svc nginx
 
-Test via NodePort:
+# Test rapido puntando all'IP del worker
+curl http://192.168.1.44:<LA_TUA_NODE_PORT>
 
-bash
-curl http://192.168.1.44:<PORTA_NODEPORT>
-
-Scalabilità:
-
-bash
+# Provo a scalare a 2 pod
 kubectl scale deployment nginx --replicas=2
 
-kubectl get pods -o wide
-
-6. Installazione di Helm e stack di monitoraggio Helm
-
-bash
+6. Monitoraggio HTTPS (Helm + Prometheus + Grafana + Ingress)
+Installo Helm (sul master)
 
 curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
-
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-
 helm repo update
 
-Certificato TLS
-
-bash
+Certificato Self-Signed per TLS
+Creo un secret con certificato locale che include gli IP dei due nodi nei SAN:
 
 kubectl create namespace monitoring
 
@@ -212,20 +142,20 @@ kubectl create secret tls grafana-tls-secret \
   --key=grafana-local.key \
   -n monitoring
 
-Prometheus + Grafana
+  Installo lo Stack Prometheus
 
-bash
-helm install prometheus-stack prometheus-community/kube-prometheus-stack \
+  helm install prometheus-stack prometheus-community/kube-prometheus-stack \
   --namespace monitoring \
   --set grafana.adminPassword="la_tua_password"
-Ingress NGINX
 
-bash
+  Ingress NGINX (versione Bare-Metal)
+Uso il manifesto specifico per ambienti bare-metal:
+
 kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.10.0/deploy/static/provider/baremetal/deploy.yaml
 
-Ingress per Grafana:
+Configuro la risorsa Ingress per Grafana :
 
-yaml
+kubectl apply -f - <<'EOF'
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -248,16 +178,14 @@ spec:
             name: prometheus-stack-grafana
             port:
               number: 80
-Accesso Grafana:
-https://192.168.1.43:<PORTA_NODEPORT_HTTPS>
+EOF
 
-7. Loki + Promtail
-Installazione:
+Ora Grafana è visibile su [https://192.168.1.43](https://192.168.1.43):<PORTA_HTTPS_INGRESS> usando le credenziali admin / la_tua_password.
 
-bash
-
+7. Gestione Log: Loki & Promtail
+Deploy via Helm
+Bash
 helm repo add grafana https://grafana.github.io/helm-charts
-
 helm repo update
 
 helm install loki grafana/loki-stack \
@@ -265,9 +193,11 @@ helm install loki grafana/loki-stack \
   --set promtail.enabled=true \
   --set loki.persistence.enabled=false
 
-Datasource per Grafana:
 
-yaml
+Configuro il Datasource Loki in automatico per Grafana
+Per evitare di configurare Loki a mano dentro la UI di Grafana, applico questa ConfigMap:
+
+kubectl apply -f - <<'EOF'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -289,18 +219,15 @@ data:
         httpHeaderName1: "X-Scope-OrgID"
       secureJsonData:
         httpHeaderValue1: "fake"
+EOF
 
-Esempi di query LogQL
+Cheat-Sheet rapido per le query LogQL (sezione Explore su Grafana)
+Log di tutto il namespace: {namespace="monitoring"}
 
-Obiettivo	Query
+Log filtrati per nodo: {node_name="marilena"}
 
-Log di un namespace	{namespace="monitoring"}
+Cerca errori ignorando maiuscole/minuscole: {namespace="monitoring"} |= "(?i)error"
 
-Log di un nodo	{node_name="marilena"}
+Log del pod Grafana: {pod=~"prometheus-stack-grafana-.*"}
 
-Errori case-insensitive	`{namespace="monitoring"}	= "(?i)error"`
-
-Pod specifico	{pod=~"prometheus-stack-grafana-.*"}
-
-Escludere INFO/Debug	{namespace="monitoring"} != "INFO" != "debug"
-
+Rimuovi rumore (INFO e debug): {namespace="monitoring"} != "INFO" != "debug"
